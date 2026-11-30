@@ -2,7 +2,7 @@
 
 > **守护者** —— 一个二进制，守护你所有的 Linux 服务器。
 
-**当前版本：v1.6.7**（稳定基线，不含 Oracle 模块；`warden -version` 可查看构建版本）。
+**当前版本：v1.7.0**（多标签页工作台、容器镜像管理与文件管理增强；`warden -version` 可查看构建版本）。
 
 Linux 服务器管理面板。单二进制交付：前端 `go:embed` 进 Go 程序，目标机零依赖。支持单机直管，也支持用一个控制端纳管多台服务器。
 
@@ -98,7 +98,7 @@ go test ./...  # 单元测试：路径穿越、zip slip、AES、TOTP、防火墙
 | `build.bat linux`          | 只构建 linux/amd64 与 linux/arm64                           |
 | `build.bat linux/arm64`    | 只构建单个目标，可写 `windows/amd64`、`darwin/arm64` 等 |
 | `build.bat -Pack`          | 额外打 zip（二进制 + `config.yaml` + `deploy/`）        |
-| `build.bat -Version 1.6.7` | 注入版本号，`warden -version` 可查看                      |
+| `build.bat -Version 1.7.0` | 注入版本号，`warden -version` 可查看                      |
 | `build.bat -SkipWeb`       | 跳过前端构建，复用现有 `web/dist`                         |
 | `build.bat -Clean`         | 构建前清空 `dist\`                                        |
 | `build.bat -h`             | 查看帮助                                                    |
@@ -170,6 +170,7 @@ deploy/                       systemd unit 与安装脚本
 
 | 版本    | 说明                                                                                                                       |
 | ------- | -------------------------------------------------------------------------------------------------------------------------- |
+| v1.7.0  | 界面改为多标签页工作台（标签可关、关光落欢迎页）；容器镜像支持 inspect 详情、打标签/改标签、推送与导出，日志可停止刷新并按所选行数重连；文件管理重做修改权限弹窗、编辑弹窗统一 80% 屏宽高；MySQL 数据单元格单行省略、点击弹窗看全文；修复 Edge 下窗口最小化后被弹回。 |
 | v1.6.7  | 移除 Oracle 数据库模块（连接编辑与完整管理视图），代码回到 v1.6.6 稳定基线；统一版本号（`main.go`、`Makefile`、`build.ps1`、`package.json`、前端侧栏）。 |
 | v1.6.6  | 服务页面左树分栏宽度可拖动（`useSplit`），布局在 MySQL / Redis / Nacos 三页统一。                                              |
 

@@ -290,7 +290,7 @@ function isGroupActive(item: NavItem) {
 }
 
 const user = ref<any>(null)
-const version = ref('1.6.7')
+const version = ref('1.7.0')
 
 // ---------- 多标签页 ----------
 const tabsScroll = ref<HTMLElement>()
@@ -478,7 +478,7 @@ onMounted(async () => {
   try {
     user.value = await api('/api/auth/me')
     const info = await api('/api/system/info')
-    version.value = info.version || '1.6.7'
+    version.value = info.version || '1.7.0'
   } catch {}
   await loadHosts()
   // 定期刷新主机状态，让顶栏指示灯保持真实
