@@ -154,8 +154,15 @@
       </el-table>
     </div>
 
-    <el-dialog v-model="editorVisible" :title="'编辑 · ' + editing.name" :width="compact ? '92%' : '820px'" top="6vh" append-to-body>
-      <el-input v-model="editing.content" type="textarea" :rows="compact ? 16 : 22" class="mono" resize="vertical" />
+    <el-dialog
+      v-model="editorVisible"
+      :title="'编辑 · ' + editing.name"
+      class="file-editor-dialog"
+      width="80%"
+      top="10vh"
+      append-to-body
+    >
+      <el-input v-model="editing.content" type="textarea" class="mono" resize="none" />
       <template #footer>
         <span class="muted" style="float: left; font-size: 11.5px; line-height: 32px">
           {{ fmtBytes(editing.size) }} · {{ editing.encodingLabel }} · 仅支持文本文件，超过 4MB 请下载编辑
@@ -761,6 +768,40 @@ defineExpose({ reload: () => load(), currentPath: () => path.value })
   white-space: nowrap;
 }
 ::deep(.el-textarea__inner) {
+  font-family: 'SFMono-Regular', Consolas, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+</style>
+
+<style>
+/* 编辑弹窗是 append-to-body 的，DOM 挂在 body 下，scoped 选择器匹配不到，只能放全局块；
+   类名足够特殊，不会波及其它对话框。
+   完整「文件管理」页和终端右侧的紧凑文件面板共用这一套尺寸：宽 80vw、高 80vh，
+   top 10vh 让它上下留白一致。 */
+.file-editor-dialog {
+  height: 80vh;
+  display: flex;
+  flex-direction: column;
+  /* el-dialog 默认 margin: 10vh auto 50px，底部 50px 会把弹窗顶出视口 */
+  margin-bottom: 0;
+}
+.file-editor-dialog .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding-top: 10px;
+  padding-bottom: 4px;
+}
+/* 让 textarea 撑满 body，而不是靠 rows 决定高度 */
+.file-editor-dialog .el-textarea {
+  display: block;
+  flex: 1;
+  min-height: 0;
+}
+.file-editor-dialog .el-textarea__inner {
+  height: 100%;
+  resize: none;
   font-family: 'SFMono-Regular', Consolas, Menlo, monospace;
   font-size: 12.5px;
   line-height: 1.7;

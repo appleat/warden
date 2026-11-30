@@ -19,7 +19,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 
@@ -141,6 +141,15 @@ onMounted(() => {
   window.addEventListener('resize', onWinResize)
   observeSize()
   connect()
+})
+
+// 多标签页：被 keep-alive 缓存期间容器不在渲染树里，切回来要重新量尺寸并同步给 PTY
+onActivated(() => {
+  nextTick(() => {
+    if (!host.value || host.value.offsetWidth < 40 || host.value.offsetHeight < 20) return
+    fitSize()
+    sendResize()
+  })
 })
 
 onBeforeUnmount(() => {

@@ -169,7 +169,7 @@ try {
 
         $ext = ''
         if ($os -eq 'windows') { $ext = '.exe' }
-        $name = "$App-$os-$arch$ext"
+        $name = "$App-$os-$arch-$Version$ext"
         $outFile = Join-Path $Out $name
 
         Write-Host ''

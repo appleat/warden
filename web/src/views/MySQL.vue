@@ -258,9 +258,14 @@
                         </template>
                       </el-table-column>
                       <el-table-column v-for="(c, ci) in rowPage.columns" :key="c + ci" :label="c" min-width="140">
-                        <template #default="{ row }">
-                          <span class="mono cell" :class="{ 'cell-null': row[ci] === null }">
-                            {{ row[ci] === null ? 'NULL' : row[ci] }}
+                        <template #default="{ row, $index }">
+                          <span
+                            class="mono cell-text"
+                            :class="{ 'cell-null': row[ci] === null, 'cell-long': cellIsLong(row[ci]) }"
+                            :title="cellIsLong(row[ci]) ? '点击查看完整内容' : ''"
+                            @click="openCellDetail(c, row[ci], (rowPage.page - 1) * rowPage.size + $index + 1)"
+                          >
+                            {{ cellText(row[ci]) }}
                           </span>
                         </template>
                       </el-table-column>
@@ -519,9 +524,14 @@
                     :label="c"
                     min-width="130"
                   >
-                    <template #default="{ row }">
-                      <span class="mono cell" :class="{ 'cell-null': row[ci] === null }">
-                        {{ row[ci] === null ? 'NULL' : row[ci] }}
+                    <template #default="{ row, $index }">
+                      <span
+                        class="mono cell-text"
+                        :class="{ 'cell-null': row[ci] === null, 'cell-long': cellIsLong(row[ci]) }"
+                        :title="cellIsLong(row[ci]) ? '点击查看完整内容' : ''"
+                        @click="openCellDetail(c, row[ci], $index + 1)"
+                      >
+                        {{ cellText(row[ci]) }}
                       </span>
                     </template>
                   </el-table-column>
@@ -695,6 +705,28 @@
       </template>
     </el-dialog>
 
+    <!-- 单元格完整内容 -->
+    <el-dialog
+      v-model="cellVisible"
+      :title="`字段详情 · ${cellDetail.column || '-'}`"
+      width="760px"
+      top="8vh"
+      style="max-width: 92vw"
+      class="cell-detail-dialog"
+    >
+      <div class="cell-detail-meta">
+        <span class="muted">第 {{ cellDetail.row }} 行</span>
+        <span class="muted">·</span>
+        <span class="muted">{{ fmtNum(cellDetail.length) }} 字符</span>
+        <div class="spacer"></div>
+        <el-button size="small" @click="copyCellDetail">复制</el-button>
+      </div>
+      <pre class="cell-detail-body mono">{{ cellDetail.text }}</pre>
+      <template #footer>
+        <el-button @click="cellVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 连接设置 -->
     <el-dialog v-model="connVisible" title="MySQL 连接设置" width="500px">
       <el-form label-width="96px">
@@ -834,6 +866,53 @@ const colForm = reactive<any>({
 let colPreviewTimer: ReturnType<typeof setTimeout> | null = null
 // 预览请求的序号：慢请求回来时若已过期就丢掉，避免旧结果覆盖新结果
 let colPreviewSeq = 0
+
+// 单元格完整内容
+// 表格里一律单行省略，视觉上放不下的单元格可点击弹窗看原文
+// 中文按 2 个单位、西文按 1 个单位估算占宽；列宽 140~160px、12px mono 约合 26 个单位
+const CELL_LONG_UNITS = 26
+const cellVisible = ref(false)
+const cellDetail = reactive({ column: '', row: 0, text: '', length: 0 })
+
+function cellText(v: any): string {
+  if (v === null || v === undefined) return 'NULL'
+  if (typeof v === 'string') return v
+  if (typeof v === 'object') {
+    try {
+      return JSON.stringify(v)
+    } catch {
+      return String(v)
+    }
+  }
+  return String(v)
+}
+
+function cellIsLong(v: any): boolean {
+  if (v === null || v === undefined) return false
+  const text = cellText(v)
+  let units = 0
+  for (const ch of text) {
+    units += /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(ch) ? 2 : 1
+    if (units > CELL_LONG_UNITS) return true
+  }
+  return false
+}
+
+function openCellDetail(column: string, v: any, rowNo: number) {
+  if (!cellIsLong(v)) return
+  const text = cellText(v)
+  cellDetail.column = column
+  cellDetail.row = rowNo
+  cellDetail.text = text
+  cellDetail.length = text.length
+  cellVisible.value = true
+}
+
+async function copyCellDetail() {
+  const ok = await copyText(cellDetail.text)
+  if (ok) ElMessage.success('已复制完整内容')
+  else ElMessage.error('复制失败，请手动选择文本复制')
+}
 
 // 行数据修改
 const rowEditVisible = ref(false)
@@ -1707,13 +1786,46 @@ onMounted(async () => {
 .warn-text {
   color: #b25a00;
 }
-.cell {
+/* 数据单元格：单行省略，超长内容点开弹窗看原文 */
+.cell-text {
+  display: block;
+  max-width: 100%;
   font-size: 12px;
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cell-long {
+  cursor: pointer;
+}
+.cell-long:hover {
+  color: var(--brand);
+  text-decoration: underline dotted;
 }
 .cell-null {
   color: var(--ink-3);
   font-style: italic;
+}
+.cell-detail-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.cell-detail-body {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 58vh;
+  overflow: auto;
+  background: #f8f9fc;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 /* 字段修改弹窗：DDL 预览 */
 .alter-preview {
