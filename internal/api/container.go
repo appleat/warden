@@ -267,6 +267,124 @@ func (d *Deps) removeImage(c *gin.Context) {
 	httpx.OKMsg(c, "镜像已删除", nil)
 }
 
+// inspectImage 从镜像列表里点名称进来，返回 Docker 的完整 inspect 内容。
+func (d *Deps) inspectImage(c *gin.Context) {
+	ref := strings.TrimSpace(c.Query("ref"))
+	if ref == "" {
+		httpx.BadRequest(c, "缺少镜像参数")
+		return
+	}
+	info, err := d.Docker.InspectImage(c.Request.Context(), ref)
+	if err != nil {
+		httpx.Fail(c, http.StatusNotFound, err.Error())
+		return
+	}
+	c.Data(http.StatusOK, "application/json", []byte(`{"code":0,"msg":"ok","data":`+string(info)+`}`))
+}
+
+func (d *Deps) tagImage(c *gin.Context) {
+	var req struct {
+		Source string `json:"source" binding:"required"`
+		Target string `json:"target" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "请填写仓库与标签")
+		return
+	}
+	if err := d.Docker.TagImage(c.Request.Context(), req.Source, req.Target); err != nil {
+		httpx.ServerError(c, err.Error())
+		return
+	}
+	middleware.SetAuditDetail(c, "镜像打标签 "+req.Source+" -> "+req.Target)
+	httpx.OKMsg(c, "标签已添加", gin.H{"target": req.Target})
+}
+
+func (d *Deps) untagImage(c *gin.Context) {
+	var req struct {
+		Ref string `json:"ref" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "缺少标签参数")
+		return
+	}
+	if err := d.Docker.UntagImage(c.Request.Context(), req.Ref); err != nil {
+		httpx.ServerError(c, err.Error())
+		return
+	}
+	middleware.SetAuditDetail(c, "移除镜像标签 "+req.Ref)
+	httpx.OKMsg(c, "标签已移除", nil)
+}
+
+// exportImage 直接以 tar 流下载镜像（docker save），供离线分发。
+// 用 GET + 查询参数，前端可以用 <a download> 触发，避免把大文件读进内存。
+func (d *Deps) exportImage(c *gin.Context) {
+	ref := strings.TrimSpace(c.Query("ref"))
+	if ref == "" {
+		httpx.BadRequest(c, "缺少镜像参数")
+		return
+	}
+	rc, err := d.Docker.SaveImage(c.Request.Context(), ref)
+	if err != nil {
+		httpx.ServerError(c, err.Error())
+		return
+	}
+	defer rc.Close()
+	name := strings.NewReplacer("/", "_", ":", "-").Replace(ref) + ".tar"
+	c.Header("Content-Disposition", "attachment; filename=\""+name+"\"")
+	c.Header("Content-Type", "application/x-tar")
+	middleware.SetAuditDetail(c, "导出镜像 "+ref)
+	io.Copy(c.Writer, rc)
+}
+
+// pushImage 与拉取镜像一样用 SSE 推进度：docker push 的中途失败会写在流里，
+// 用响应码表达不出来，前端也不该因为慢就被判定超时。
+func (d *Deps) pushImage(c *gin.Context) {
+	var req struct {
+		Image    string `json:"image" binding:"required"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "缺少镜像名称")
+		return
+	}
+	rc, err := d.Docker.PushStream(c.Request.Context(), req.Image, req.Username, req.Password)
+	if err != nil {
+		httpx.ServerError(c, err.Error())
+		return
+	}
+	defer rc.Close()
+
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("X-Accel-Buffering", "no")
+	c.Status(http.StatusOK)
+
+	sc := bufio.NewScanner(rc)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		if p, ok := docker.ParseProgress(line); ok {
+			if p.Error != "" {
+				c.SSEvent("error", gin.H{"message": p.Error})
+				c.Writer.Flush()
+				return
+			}
+			c.SSEvent("progress", p)
+			c.Writer.Flush()
+			continue
+		}
+		c.SSEvent("progress", gin.H{"status": string(line)})
+		c.Writer.Flush()
+	}
+	c.SSEvent("done", gin.H{"ok": true})
+	c.Writer.Flush()
+	middleware.SetAuditDetail(c, "推送镜像 "+req.Image)
+}
+
 func (d *Deps) listVolumes(c *gin.Context) {
 	items, err := d.Docker.Volumes(c.Request.Context())
 	if err != nil {

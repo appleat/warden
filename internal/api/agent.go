@@ -91,6 +91,11 @@ func NewAgentRouter(d *Deps, token string) *gin.Engine {
 
 			api.GET("/images", d.listImages)
 			api.POST("/images/pull", d.pullImage)
+			api.GET("/images/inspect", d.inspectImage)
+			api.POST("/images/tag", d.tagImage)
+			api.POST("/images/untag", d.untagImage)
+			api.POST("/images/push", d.pushImage)
+			api.GET("/images/export", d.exportImage)
 			api.DELETE("/images/:id", d.removeImage)
 			api.GET("/volumes", d.listVolumes)
 			api.GET("/networks", d.listNetworks)

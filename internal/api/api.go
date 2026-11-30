@@ -164,6 +164,11 @@ func NewRouter(d *Deps) *gin.Engine {
 
 		ha.GET("/images", d.listImages)
 		ha.POST("/images/pull", middleware.RequireRole(auth.RoleOperator), d.pullImage)
+		ha.GET("/images/inspect", d.inspectImage)
+		ha.POST("/images/tag", middleware.RequireRole(auth.RoleOperator), d.tagImage)
+		ha.POST("/images/untag", middleware.RequireRole(auth.RoleOperator), d.untagImage)
+		ha.POST("/images/push", middleware.RequireRole(auth.RoleOperator), d.pushImage)
+		ha.GET("/images/export", d.exportImage)
 		ha.DELETE("/images/:id", middleware.RequireRole(auth.RoleOperator), d.removeImage)
 		ha.GET("/volumes", d.listVolumes)
 		ha.GET("/networks", d.listNetworks)

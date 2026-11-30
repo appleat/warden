@@ -20,7 +20,13 @@
     </div>
 
     <div class="toolbar">
-      <el-input v-model="q" placeholder="搜索名称 / 镜像 / ID" clearable style="width: 240px" @input="onSearch">
+      <el-input
+        v-model="q"
+        :placeholder="tab === 'images' ? '搜索标签 / 镜像 ID' : '搜索名称 / 镜像 / ID'"
+        clearable
+        style="width: 240px"
+        @input="onSearch"
+      >
         <template #prefix><el-icon><Search /></el-icon></template>
       </el-input>
       <el-radio-group v-model="stateFilter" size="small">
@@ -171,15 +177,25 @@
       </template>
     </div>
 
-    <div v-show="tab === 'images'" class="card" style="padding: 0">
-      <el-table :data="images" v-loading="loading" size="default" empty-text="暂无镜像，可点击「拉取镜像」">
-        <el-table-column label="仓库标签" min-width="260">
+    <div v-show="tab === 'images'" class="card img-card" style="padding: 0">
+      <el-table :data="filteredImages" v-loading="loading" size="default" :empty-text="imageEmptyText">
+        <el-table-column label="仓库标签" min-width="280">
           <template #default="{ row }">
-            <div v-for="t in row.tags" :key="t" class="mono" style="font-size: 12.5px">{{ t }}</div>
+            <div
+              v-for="t in row.tags"
+              :key="t"
+              class="mono img-ref"
+              :title="'点击查看完整 inspect'"
+              @click="openImage(row, t)"
+            >
+              {{ t }}
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="镜像 ID" width="140">
-          <template #default="{ row }"><span class="mono muted">{{ row.id }}</span></template>
+          <template #default="{ row }">
+            <span class="mono muted img-ref" @click="openImage(row, row.id)">{{ row.id }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="大小" width="110">
           <template #default="{ row }">{{ fmtBytes(row.size) }}</template>
@@ -187,8 +203,11 @@
         <el-table-column label="创建时间" width="160">
           <template #default="{ row }"><span class="muted">{{ fmtTime(row.created) }}</span></template>
         </el-table-column>
-        <el-table-column label="操作" width="100" align="right">
+        <el-table-column label="操作" width="216" align="right">
           <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openTagDialog(row)">打标签</el-button>
+            <el-button link type="primary" size="small" @click="openPush(row)">推送</el-button>
+            <el-button link type="primary" size="small" @click="exportImage(row)">导出</el-button>
             <el-button link type="danger" size="small" @click="removeImage(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -290,13 +309,20 @@
 
           <el-tab-pane label="日志" name="logs">
             <div class="row" style="margin-bottom: 8px">
-              <el-radio-group v-model="logTail" size="small" @change="restartLogs">
+              <el-radio-group v-model="logTail" size="small" @change="onLogTailChange">
                 <el-radio-button label="100">100 行</el-radio-button>
+                <el-radio-button label="200">200 行</el-radio-button>
                 <el-radio-button label="500">500 行</el-radio-button>
                 <el-radio-button label="2000">2000 行</el-radio-button>
               </el-radio-group>
+              <span v-if="logTailDirty" class="muted" style="font-size: 11.5px">
+                行数已改，点「重新连接」按 {{ logTail }} 行重新拉取
+              </span>
               <div class="spacer"></div>
-              <el-button size="small" @click="restartLogs">重新连接</el-button>
+              <el-tag v-if="logRunning" size="small" type="success" effect="plain">实时刷新中</el-tag>
+              <el-tag v-else size="small" type="info" effect="plain">已停止</el-tag>
+              <el-button v-if="logRunning" size="small" @click="stopLogs">停止刷新</el-button>
+              <el-button size="small" type="primary" plain @click="restartLogs">重新连接</el-button>
             </div>
             <pre ref="logBox" class="log-box">{{ logs }}</pre>
           </el-tab-pane>
@@ -382,6 +408,143 @@
       </template>
     </el-dialog>
 
+    <!-- 镜像详情：点击镜像名称进入，展示完整 inspect -->
+    <el-drawer v-model="imgDrawer" size="72%" :title="imgRef || '镜像详情'">
+      <div v-if="imgBusy" v-loading="true" style="height: 200px"></div>
+      <div v-else-if="imgInfo" style="height: 100%; display: flex; flex-direction: column; min-height: 0">
+        <div class="grid" style="grid-template-columns: repeat(4, 1fr); margin-bottom: 12px">
+          <div class="metric">
+            <div class="metric-head"><span>大小</span></div>
+            <div class="metric-value" style="font-size: 17px">{{ fmtBytes(imgInfo.Size) }}</div>
+            <div class="metric-foot">{{ (imgInfo.RepoTags || []).length }} 个标签引用</div>
+          </div>
+          <div class="metric">
+            <div class="metric-head"><span>层数</span></div>
+            <div class="metric-value">{{ imgInfo.RootFS?.Layers?.length || 0 }}</div>
+            <div class="metric-foot">{{ imgInfo.GraphDriver?.Name || '-' }}</div>
+          </div>
+          <div class="metric">
+            <div class="metric-head"><span>架构</span></div>
+            <div class="metric-value" style="font-size: 17px">{{ imgInfo.Os || '-' }}/{{ imgInfo.Architecture || '-' }}</div>
+            <div class="metric-foot">{{ imgInfo.Config?.User ? '用户 ' + imgInfo.Config.User : '默认用户' }}</div>
+          </div>
+          <div class="metric">
+            <div class="metric-head"><span>创建时间</span></div>
+            <div class="metric-value" style="font-size: 15px">{{ fmtTime(imgInfo.Created) }}</div>
+            <div class="metric-foot">{{ imgInfo.Author || '未标注作者' }}</div>
+          </div>
+        </div>
+
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="镜像 ID" :span="2">
+            <span class="mono" style="font-size: 11.5px; word-break: break-all">{{ imgInfo.Id }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="标签" :span="2">
+            <div class="mono" style="font-size: 11.5px">
+              <div v-for="t in imgInfo.RepoTags || []" :key="t">{{ t }}</div>
+              <span v-if="!imgInfo.RepoTags?.length" class="muted">无（虚悬镜像）</span>
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="摘要" :span="2">
+            <div class="mono" style="font-size: 11px; word-break: break-all">
+              <div v-for="d in imgInfo.RepoDigests || []" :key="d">{{ d }}</div>
+              <span v-if="!imgInfo.RepoDigests?.length" class="muted">无</span>
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="入口">
+            <span class="mono" style="font-size: 11.5px">
+              {{ [...(imgInfo.Config?.Entrypoint || []), ...(imgInfo.Config?.Cmd || [])].join(' ') || '-' }}
+            </span>
+          </el-descriptions-item>
+          <el-descriptions-item label="工作目录">{{ imgInfo.Config?.WorkingDir || '/' }}</el-descriptions-item>
+          <el-descriptions-item label="暴露端口" :span="2">
+            <span class="mono" style="font-size: 11.5px">
+              {{ Object.keys(imgInfo.Config?.ExposedPorts || {}).join(', ') || '-' }}
+            </span>
+          </el-descriptions-item>
+          <el-descriptions-item label="环境变量" :span="2">
+            <div class="mono" style="font-size: 11px; max-height: 96px; overflow: auto">
+              <div v-for="e in imgInfo.Config?.Env || []" :key="e">{{ e }}</div>
+              <span v-if="!imgInfo.Config?.Env?.length" class="muted">无</span>
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="Labels" :span="2">
+            <div class="mono" style="font-size: 11px; max-height: 96px; overflow: auto">
+              <div v-for="(v, k) in imgInfo.Config?.Labels || {}" :key="k">{{ k }}={{ v }}</div>
+              <span v-if="!Object.keys(imgInfo.Config?.Labels || {}).length" class="muted">无</span>
+            </div>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <div class="row" style="margin: 14px 0 6px">
+          <span style="font-size: 13px; font-weight: 500">完整 inspect</span>
+          <span class="muted" style="font-size: 11.5px">（docker image inspect 原始输出）</span>
+          <div class="spacer"></div>
+          <el-button size="small" @click="copyInspect">复制 JSON</el-button>
+          <el-button size="small" type="primary" @click="openTagDialogFromDetail">打标签</el-button>
+        </div>
+        <pre class="inspect-json">{{ imgJson }}</pre>
+      </div>
+      <el-empty v-else description="暂时读不到该镜像的 inspect 信息" />
+    </el-drawer>
+
+    <!-- 打标签 / 改标签 -->
+    <el-dialog v-model="tagVisible" title="打标签" width="520px">
+      <div class="tag-desc">为镜像添加一个新的仓库标签引用，不会复制镜像数据。</div>
+      <div class="mono tag-source">{{ tagSource }}</div>
+
+      <div class="tag-label">已有标签</div>
+      <div class="tag-chips">
+        <span v-for="t in tagExisting" :key="t" class="tag-chip">
+          <span class="mono">{{ t }}</span>
+          <el-icon class="tag-chip-x" title="移除该标签" @click="untag(t)"><Close /></el-icon>
+        </span>
+        <span v-if="!tagExisting.length" class="muted" style="font-size: 12px">无</span>
+      </div>
+
+      <div class="tag-label">仓库</div>
+      <el-input v-model="tagRepo" placeholder="registry.example.com/team/app" />
+      <div class="tag-label">标签</div>
+      <el-input v-model="tagName" placeholder="latest" @keyup.enter="submitTag" />
+      <div class="muted" style="font-size: 11.5px; margin-top: 10px; line-height: 1.7">
+        新引用：<span class="mono">{{ tagPreview }}</span>
+      </div>
+
+      <template #footer>
+        <el-button @click="tagVisible = false">取消</el-button>
+        <el-button type="primary" :loading="tagBusy" @click="submitTag">确认</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 推送镜像 -->
+    <el-dialog v-model="pushVisible" title="推送镜像" width="560px">
+      <el-form label-width="88px">
+        <el-form-item label="镜像">
+          <span class="mono" style="word-break: break-all">{{ pushRef }}</span>
+        </el-form-item>
+        <el-form-item label="目标仓库">
+          <span class="mono">{{ pushRegistry }}</span>
+          <span v-if="pushRegistry === 'docker.io'" class="muted" style="margin-left: 8px; font-size: 11.5px">
+            （未带仓库地址，将推送到 Docker Hub）
+          </span>
+        </el-form-item>
+        <el-form-item label="用户名">
+          <el-input v-model="pushUser" placeholder="私有仓库才需要，留空则用主机上的 docker login" />
+        </el-form-item>
+        <el-form-item label="密码">
+          <el-input v-model="pushPass" type="password" show-password placeholder="留空则用主机上的 docker login" />
+        </el-form-item>
+      </el-form>
+      <div v-if="pushRegistry === 'docker.io' && pushRef && !pushRef.includes('/')" class="muted" style="font-size: 11.5px; margin: -6px 0 10px">
+        提示：推送前建议先用「打标签」把镜像标成 <span class="mono">你的账号/仓库名:版本</span> 的完整引用。
+      </div>
+      <pre v-if="pushLog" class="log-box" style="height: 200px; margin-top: 4px">{{ pushLog }}</pre>
+      <template #footer>
+        <el-button @click="pushVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="pushing" @click="doPush">开始推送</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 编辑 docker-compose -->
     <el-dialog v-model="composeVisible" :title="'编辑 Compose · ' + composeProject" width="820px" top="4vh">
       <div class="row" style="margin-bottom: 8px; align-items: center">
@@ -414,10 +577,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh, Plus, Search, Download, WarningFilled, CaretRight, EditPen } from '@element-plus/icons-vue'
+import { Refresh, Plus, Search, Download, WarningFilled, CaretRight, EditPen, Close } from '@element-plus/icons-vue'
 import XTerm from '../components/XTerm.vue'
 import { api, errMsg, getToken, hostQuery, wsURL } from '../api'
-import { fmtBytes, fmtTime, num, percentClass } from '../utils'
+import { copyText, fmtBytes, fmtTime, num, percentClass } from '../utils'
 
 const items = ref<any[]>([])
 const images = ref<any[]>([])
@@ -449,9 +612,17 @@ const stat = ref<any>({})
 const statErr = ref('')
 const detailTab = ref('info')
 const execKey = ref(0)
+// 初始 tail 要与后端默认值一致（ws.go / container.go 都是 200），
+// 也要在下面的单选项里存在，否则三个按钮都不高亮，用户看不出当前取了多少行
 const logTail = ref('200')
 const logs = ref('')
 const logBox = ref<HTMLElement>()
+// 日志流是否在实时跟随；停止后保留已收到的内容，重新连接才按新行数重拉
+const logRunning = ref(false)
+// 停止状态下切了行数，提示用户点「重新连接」才生效
+const logTailDirty = ref(false)
+// 当前这条连接用的行数，用来判断选择是否已生效
+const logTailActive = ref('200')
 
 const createVisible = ref(false)
 const creating = ref(false)
@@ -470,6 +641,251 @@ const pullVisible = ref(false)
 const pulling = ref(false)
 const pullRef = ref('')
 const pullLog = ref('')
+
+// ---------- 镜像：搜索 / 详情 / 打标签 / 推送 / 导出 ----------
+// 镜像列表原本不参与搜索：容器那条 q 是发给后端的，镜像页却直接渲染全集。
+// 镜像数量有限，这里在本地按标签与 ID 过滤，输入即生效，不必再打扰后端。
+const filteredImages = computed(() => {
+  const kw = q.value.trim().toLowerCase()
+  if (!kw) return images.value
+  return images.value.filter((im: any) => {
+    if (String(im.id || '').toLowerCase().includes(kw)) return true
+    return (im.tags || []).some((t: string) => String(t).toLowerCase().includes(kw))
+  })
+})
+
+const imageEmptyText = computed(() =>
+  q.value.trim() ? '没有匹配的镜像' : '暂无镜像，可点击「拉取镜像」'
+)
+
+const imgDrawer = ref(false)
+const imgBusy = ref(false)
+const imgRef = ref('')
+const imgInfo = ref<any>(null)
+const imgJson = ref('')
+
+// 虚悬镜像的标签是 <none>:<none>，inspect 得用 ID 去查
+function realRef(row: any, tag?: string) {
+  const t = tag || (row?.tags || [])[0] || ''
+  if (!t || t.startsWith('<none>')) return row?.id || ''
+  return t
+}
+
+async function openImage(row: any, tag?: string) {
+  const ref = realRef(row, tag)
+  if (!ref) return
+  imgRef.value = ref
+  imgInfo.value = null
+  imgJson.value = ''
+  imgDrawer.value = true
+  imgBusy.value = true
+  try {
+    const d = await api<any>('/api/images/inspect', { query: { ref } })
+    imgInfo.value = d
+    imgJson.value = JSON.stringify(d, null, 2)
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+    imgDrawer.value = false
+  } finally {
+    imgBusy.value = false
+  }
+}
+
+async function copyInspect() {
+  if (await copyText(imgJson.value)) ElMessage.success('已复制 inspect JSON')
+  else ElMessage.error('复制失败，请手动选中复制')
+}
+
+const tagVisible = ref(false)
+const tagBusy = ref(false)
+const tagSource = ref('')
+const tagImageId = ref('')
+const tagRepo = ref('')
+const tagName = ref('')
+
+// 「repo:tag」切分：registry:5000/a/b:1 里的第一个冒号是端口，不能按第一个冒号切
+function splitRef(ref: string) {
+  const s = String(ref || '')
+  const colon = s.lastIndexOf(':')
+  const slash = s.lastIndexOf('/')
+  if (colon > slash) return { repo: s.slice(0, colon), tag: s.slice(colon + 1) }
+  return { repo: s, tag: 'latest' }
+}
+
+// 标签跟着镜像列表走：增删标签后重新拉列表，弹窗里的「已有标签」自动同步
+const tagExisting = computed<string[]>(() => {
+  const im = images.value.find((i: any) => i.id === tagImageId.value)
+  return (im?.tags || []).filter((t: string) => t && !t.startsWith('<none>'))
+})
+
+const tagPreview = computed(() => {
+  const repo = tagRepo.value.trim()
+  const name = tagName.value.trim() || 'latest'
+  if (!repo) return '（请填写仓库）'
+  return repo + ':' + name
+})
+
+function openTagDialog(row: any) {
+  const ref = realRef(row)
+  if (!ref) return
+  const { repo, tag } = splitRef(ref)
+  tagSource.value = ref
+  tagImageId.value = row.id
+  tagRepo.value = repo
+  tagName.value = tag === 'latest' ? 'latest' : tag
+  tagVisible.value = true
+}
+
+function openTagDialogFromDetail() {
+  const im = images.value.find((i: any) => (i.tags || []).includes(imgRef.value))
+  openTagDialog(im || { id: '', tags: [imgRef.value] })
+}
+
+async function submitTag() {
+  const repo = tagRepo.value.trim()
+  const name = tagName.value.trim() || 'latest'
+  if (!repo) return ElMessage.warning('请填写仓库，例如 registry.example.com/team/app')
+  if (!/^[A-Za-z0-9.:_\-\/]+$/.test(repo)) return ElMessage.warning('仓库名只能包含字母、数字、.: _ - /')
+  if (!/^[A-Za-z0-9._-]+$/.test(name)) return ElMessage.warning('标签只能包含字母、数字、. _ -')
+  const target = repo + ':' + name
+  if (target === tagSource.value) return ElMessage.info('新引用与当前标签相同')
+  tagBusy.value = true
+  try {
+    await api('/api/images/tag', { method: 'POST', body: { source: tagSource.value, target } })
+    ElMessage.success('已添加标签 ' + target)
+    tagName.value = ''
+    await loadImages()
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  } finally {
+    tagBusy.value = false
+  }
+}
+
+async function untag(t: string) {
+  const last = tagExisting.value.length <= 1
+  try {
+    await ElMessageBox.confirm(
+      last
+        ? `「${t}」是该镜像的最后一个标签，移除后镜像本身也会被删除，确定继续吗？`
+        : `确定移除标签「${t}」吗？镜像数据不会丢失。`,
+      '移除标签',
+      { type: 'warning', confirmButtonText: '移除', confirmButtonClass: 'el-button--danger' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await api('/api/images/untag', { method: 'POST', body: { ref: t } })
+    ElMessage.success('标签已移除')
+    await loadImages()
+    if (!tagExisting.value.length) {
+      tagVisible.value = false
+      return
+    }
+    // 源引用被删掉后要换成剩下的某个标签，否则下一次「确认」会打到一个已不存在的镜像上
+    if (!tagExisting.value.includes(tagSource.value)) tagSource.value = tagExisting.value[0]
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  }
+}
+
+const pushVisible = ref(false)
+const pushing = ref(false)
+const pushRef = ref('')
+const pushUser = ref('')
+const pushPass = ref('')
+const pushLog = ref('')
+
+// 只用于展示目标仓库，实际推送由后端按同一规则推导
+function registryHostOf(ref: string) {
+  const s = String(ref || '').split('@')[0]
+  const i = s.indexOf('/')
+  if (i < 0) return 'docker.io'
+  const first = s.slice(0, i)
+  return /[.:]/.test(first) || first === 'localhost' ? first : 'docker.io'
+}
+const pushRegistry = computed(() => registryHostOf(pushRef.value))
+
+function openPush(row: any) {
+  const ref = realRef(row)
+  if (!ref) return
+  pushRef.value = ref
+  pushLog.value = ''
+  // 密码不留在界面上，每次打开都清空
+  pushUser.value = ''
+  pushPass.value = ''
+  pushVisible.value = true
+}
+
+async function doPush() {
+  if (!pushRef.value || pushing.value) return
+  pushing.value = true
+  pushLog.value = '正在推送到 ' + pushRegistry.value + ' …\n'
+  try {
+    const res = await fetch('/api/images/push?' + hostQuery(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
+      body: JSON.stringify({ image: pushRef.value, username: pushUser.value, password: pushPass.value })
+    })
+    if (!res.body) throw new Error('无法读取推送进度流')
+    const reader = res.body.getReader()
+    const dec = new TextDecoder()
+    let buf = ''
+    let failed = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      const parts = buf.split('\n\n')
+      buf = parts.pop() || ''
+      for (const part of parts) {
+        const line = part.split('\n').find((l) => l.startsWith('data:'))
+        if (!line) continue
+        try {
+          const j = JSON.parse(line.slice(5).trim())
+          if (j.message && !j.status) {
+            // 后端把 docker 的 error 事件转成 message
+            failed = j.message
+            pushLog.value += '错误：' + j.message + '\n'
+            continue
+          }
+          if (j.status) pushLog.value += (j.id ? j.id + ' ' : '') + j.status + '\n'
+        } catch {}
+      }
+      if (pushLog.value.length > 20000) pushLog.value = pushLog.value.slice(-15000)
+    }
+    if (failed) {
+      ElMessage.error('推送失败：' + failed)
+    } else {
+      pushLog.value += '推送完成\n'
+      ElMessage.success('推送完成')
+    }
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  } finally {
+    pushing.value = false
+  }
+}
+
+function exportImage(row: any) {
+  const ref = realRef(row)
+  if (!ref) return
+  ElMessage.info('开始导出 ' + ref + '，大镜像需要等待一会儿')
+  const url = `/api/images/export?${hostQuery()}&ref=${encodeURIComponent(ref)}&token=${getToken()}`
+  const a = document.createElement('a')
+  a.href = url
+  a.download = ref.replace(/[/:]/g, '_') + '.tar'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+async function loadImages() {
+  try {
+    images.value = (await api<any>('/api/images')).items || []
+  } catch {}
+}
 
 let statsTimer: any = null
 let listTimer: any = null
@@ -754,11 +1170,7 @@ function refreshQuiet() {
 
 async function loadAll() {
   await load()
-  if (tab.value === 'images') {
-    try {
-      images.value = (await api<any>('/api/images')).items || []
-    } catch {}
-  }
+  if (tab.value === 'images') await loadImages()
   if (tab.value === 'networks') {
     try {
       networks.value = (await api<any>('/api/networks')).items || []
@@ -768,10 +1180,13 @@ async function loadAll() {
 }
 
 function onSearch() {
+  // 镜像页是本地过滤（见 filteredImages），不必回后端；容器搜索仍走接口
+  if (tab.value === 'images') return
   clearTimeout(searchTimer)
   searchTimer = setTimeout(load, 300)
 }
 
+// 切到镜像页时 loadAll 会顺带刷一次镜像列表，避免拿着旧列表去打标签
 watch(tab, loadAll)
 
 async function act(row: any, action: string) {
@@ -830,24 +1245,42 @@ function openDetail(row: any) {
   detailTab.value = 'info'
   execKey.value++
   logs.value = ''
+  logRunning.value = false
+  logTailDirty.value = false
   loadDetail(row.id)
-  restartLogs()
   if (statsTimer) clearInterval(statsTimer)
   statsTimer = setInterval(() => {
     if (drawer.value && current.value && detailTab.value === 'info') loadDetail(current.value.id)
   }, 2000)
 }
 
-function restartLogs() {
+// 切了行数但不重启连接时，提示要点「重新连接」才生效
+function onLogTailChange() {
+  logTailDirty.value = logTail.value !== logTailActive.value
+}
+
+// 停止刷新：断开日志流，已经收到的内容原样留在这里
+function stopLogs() {
   if (logWS) {
     logWS.onclose = null
     logWS.close()
+    logWS = null
   }
+  logRunning.value = false
+}
+
+function restartLogs() {
+  stopLogs()
   logs.value = ''
   if (!current.value) return
-  logWS = new WebSocket(wsURL(`/ws/containers/${current.value.id}/logs`, { tail: logTail.value }))
-  logWS.binaryType = 'arraybuffer'
-  logWS.onmessage = (ev) => {
+  const ws = new WebSocket(wsURL(`/ws/containers/${current.value.id}/logs`, { tail: logTail.value }))
+  logWS = ws
+  logTailActive.value = logTail.value
+  logTailDirty.value = false
+  logRunning.value = true
+  ws.binaryType = 'arraybuffer'
+  ws.onmessage = (ev) => {
+    if (logWS !== ws) return
     let text = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)
     if (text.startsWith('\u0000NOTICE:')) {
       ElMessage.error(text.slice(8))
@@ -859,14 +1292,32 @@ function restartLogs() {
       if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
     })
   }
-  logWS.onclose = () => {
-    if (drawer.value && detailTab.value === 'logs') logs.value += '\n[连接已断开]'
+  ws.onclose = () => {
+    // 已经被新连接替换掉的旧连接，不要改状态
+    if (logWS !== ws) return
+    logWS = null
+    logRunning.value = false
+    if (drawer.value && detailTab.value === 'logs') {
+      logs.value += '\n[连接已断开，点「重新连接」重试]'
+    }
   }
 }
 
 watch(detailTab, (v) => {
   if (v === 'logs') restartLogs()
+  else stopLogs()
   if (v === 'exec') execKey.value++
+})
+
+// 抽屉关掉就把日志流断开，别在后台白收
+watch(drawer, (v) => {
+  if (!v) {
+    stopLogs()
+    if (statsTimer) {
+      clearInterval(statsTimer)
+      statsTimer = null
+    }
+  }
 })
 
 function openCreate() {
@@ -949,14 +1400,18 @@ async function doPull() {
 
 async function removeImage(row: any) {
   try {
-    await ElMessageBox.confirm(`删除镜像 ${row.tags?.[0]}？`, '删除镜像', { type: 'warning' })
+    await ElMessageBox.confirm(`删除镜像 ${row.tags?.[0]}？有容器在用时需先删除容器。`, '删除镜像', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      confirmButtonClass: 'el-button--danger'
+    })
   } catch {
     return
   }
   try {
     await api(`/api/images/${encodeURIComponent(row.id)}`, { method: 'DELETE', query: { force: true } })
     ElMessage.success('已删除')
-    loadAll()
+    loadImages()
   } catch (e) {
     ElMessage.error(errMsg(e))
   }
@@ -1079,5 +1534,81 @@ onBeforeUnmount(() => {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+/* 镜像名称/ID 可点击进详情 */
+.img-ref {
+  cursor: pointer;
+  width: fit-content;
+  border-radius: 3px;
+  padding: 1px 2px;
+}
+.img-ref:hover {
+  color: var(--brand);
+  background: var(--brand-weak);
+}
+
+/* 打标签弹窗，按参考稿：说明 + 当前引用 + 已有标签胶囊 + 仓库/标签输入 */
+.tag-desc {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.7;
+}
+.tag-source {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.tag-label {
+  margin: 16px 0 7px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-height: 26px;
+}
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 9px;
+  font-size: 12px;
+  color: #4a5262;
+  background: #f7f8fa;
+  border: 1px solid #e3e6ec;
+  border-radius: 999px;
+}
+.tag-chip .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-chip-x {
+  cursor: pointer;
+  color: #9aa2b1;
+  font-size: 12px;
+  transition: color 0.15s;
+}
+.tag-chip-x:hover {
+  color: #c2382f;
+}
+
+.inspect-json {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 14px;
+  background: #f8fafd;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: auto;
+  font-family: 'SFMono-Regular', Consolas, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.65;
+  white-space: pre;
 }
 </style>
