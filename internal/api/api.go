@@ -228,6 +228,8 @@ func NewRouter(d *Deps) *gin.Engine {
 		ra.GET("/redis/key", d.redisKeyDetail)
 		ra.PUT("/redis/key", middleware.RequireRole(auth.RoleOperator), d.redisSetKey)
 		ra.DELETE("/redis/key", middleware.RequireRole(auth.RoleOperator), d.redisDeleteKey)
+		ra.POST("/redis/keys/batch/count", middleware.RequireRole(auth.RoleOperator), d.redisKeysBatchCount)
+		ra.POST("/redis/keys/batch", middleware.RequireRole(auth.RoleOperator), d.redisKeysBatchDelete)
 		ra.POST("/redis/key/ttl", middleware.RequireRole(auth.RoleOperator), d.redisExpireKey)
 		ra.POST("/redis/command", middleware.RequireRole(auth.RoleOperator), d.redisCommand)
 	}

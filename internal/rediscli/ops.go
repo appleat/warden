@@ -485,6 +485,77 @@ func DeleteKey(ctx context.Context, c *Conn, key string) (int64, error) {
 	return c.Int(ctx, "DEL", key)
 }
 
+// ---------- 批量删除 ----------
+
+// batchDelSize 批量 DEL 每批的键数：太大一次阻塞太久，太小往返太多。
+const batchDelSize = 500
+
+// scanAllMatching 按通配符全量扫描当前库（游标归零），返回匹配的原始键名。
+// 键名以 Redis 返回的原始字节为准（可能含非法 UTF-8），调用方拿它直接 DEL 才不会失配。
+func scanAllMatching(ctx context.Context, c *Conn, pattern string) ([]string, error) {
+	pattern = normalizePattern(pattern)
+	out := make([]string, 0, 64)
+	scanned := 0
+	cursor := "0"
+	for {
+		raw, err := c.Do(ctx, "SCAN", cursor, "MATCH", pattern, "COUNT", 500)
+		if err != nil {
+			return nil, err
+		}
+		arr, ok := raw.([]any)
+		if !ok || len(arr) < 2 {
+			return nil, errors.New("SCAN 响应格式异常")
+		}
+		cursor = ReplyString(arr[0])
+		keys := ReplyStrings(arr[1])
+		scanned += len(keys)
+		out = append(out, keys...)
+		if cursor == "0" {
+			break
+		}
+		if scanned >= MaxKeysScan {
+			// 与 ListKeys 的保护一致：超大库匹配又稀疏时别把连接拖死
+			return nil, errors.New("匹配的键太多，请缩小删除范围")
+		}
+	}
+	return out, nil
+}
+
+// CountKeysByPattern 统计匹配的键数，给批量删除前的确认弹窗用。
+func CountKeysByPattern(ctx context.Context, c *Conn, pattern string) (int64, error) {
+	keys, err := scanAllMatching(ctx, c, pattern)
+	if err != nil {
+		return 0, err
+	}
+	return int64(len(keys)), nil
+}
+
+// DeleteKeysByPattern 批量删除匹配的键，分批 DEL，返回实际删除数。
+func DeleteKeysByPattern(ctx context.Context, c *Conn, pattern string) (int64, error) {
+	keys, err := scanAllMatching(ctx, c, pattern)
+	if err != nil {
+		return 0, err
+	}
+	var deleted int64
+	for start := 0; start < len(keys); start += batchDelSize {
+		end := start + batchDelSize
+		if end > len(keys) {
+			end = len(keys)
+		}
+		args := make([]any, 0, 1+end-start)
+		args = append(args, "DEL")
+		for _, k := range keys[start:end] {
+			args = append(args, k)
+		}
+		n, err := c.Int(ctx, args...)
+		if err != nil {
+			return deleted, err
+		}
+		deleted += n
+	}
+	return deleted, nil
+}
+
 // ExpireKey 设置键的过期时间；ttl<=0 表示移除过期（永久保留）。
 func ExpireKey(ctx context.Context, c *Conn, key string, ttl int) (bool, error) {
 	if ttl <= 0 {

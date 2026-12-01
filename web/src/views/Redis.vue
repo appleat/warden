@@ -141,6 +141,14 @@
                       >{{ data.type }}</el-tag>
                       <div class="spacer"></div>
                       <span v-if="data.children.length" class="muted tree-meta">{{ leafCount(data) }}</span>
+                      <!-- 行级删除：hover 才出现，目录删前缀下全部键，叶子删单个键 -->
+                      <span
+                        class="row-del"
+                        :title="data.children.length ? '删除该目录下的全部键' : '删除该键'"
+                        @click.stop="askBatchDelete(data)"
+                      >
+                        <el-icon :size="13"><Delete /></el-icon>
+                      </span>
                     </div>
                   </template>
                 </el-tree>
@@ -459,7 +467,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Coin, Document, Folder, Plus, Refresh, Search, Setting } from '@element-plus/icons-vue'
+import { Coin, Delete, Document, Folder, Plus, Refresh, Search, Setting } from '@element-plus/icons-vue'
 import { api, errMsg } from '../api'
 import { copyText } from '../utils'
 import { useSplitWidth } from '../useSplit'
@@ -1074,6 +1082,69 @@ async function removeKey(key: string, keyRaw = '', fromPanel = false) {
   }
 }
 
+// ---------- 批量（模糊）删除 ----------
+
+// 键名里如果本身含 * ? [ ] \，要当普通字符处理，先转义再拼通配符
+function escapeGlob(s: string): string {
+  return s.replace(/[*?[\]\\]/g, (ch) => '\\' + ch)
+}
+
+// nodePattern 由树节点推导删除范围：目录 = 完整前缀 + 分隔符 + *，叶子 = 完整键名
+function nodePattern(data: TreeNode): string {
+  if (data.leaf && data.key) return escapeGlob(data.key)
+  const sep = separator.value
+  return escapeGlob(data.path) + (sep ? sep + '*' : '*')
+}
+
+// askBatchDelete 目录级删除：先让后端数一遍匹配多少个键，确认后再删。
+// 搜索框/类型过滤只是浏览视图，这里删的是库里真实匹配该前缀的全部键。
+async function askBatchDelete(data: TreeNode) {
+  const pattern = nodePattern(data)
+  let count = 0
+  try {
+    const res = await api<any>('/api/redis/keys/batch/count', {
+      method: 'POST',
+      query: { db: db.value },
+      body: { pattern }
+    })
+    count = Number(res?.count || 0)
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+    return
+  }
+  if (!count) {
+    ElMessage.warning('没有匹配的键')
+    return
+  }
+  const targetDesc = data.children.length ? `目录「${data.path}」下` : `键「${data.path}」`
+  try {
+    await ElMessageBox.confirm(
+      `${targetDesc}匹配 ${fmtNum(count)} 个键，删除后不可恢复。确定删除吗？`,
+      '批量删除',
+      {
+        type: 'warning',
+        confirmButtonText: `删除 ${fmtNum(count)} 个键`,
+        confirmButtonClass: 'el-button--danger'
+      }
+    )
+  } catch {
+    return
+  }
+  try {
+    const res = await api<any>('/api/redis/keys/batch', {
+      method: 'POST',
+      query: { db: db.value },
+      body: { pattern }
+    })
+    ElMessage.success(`已删除 ${fmtNum(res?.deleted || 0)} 个键`)
+    // loadKeys 自带「选中键已不在列表就收起详情」的处理，直接刷新即可
+    await loadKeys()
+    await loadStatus()
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  }
+}
+
 function openTTL() {
   ttlValue.value = detail.value && detail.value.ttl > 0 ? detail.value.ttl : 0
   ttlVisible.value = true
@@ -1173,6 +1244,22 @@ onMounted(async () => {
 .tree-meta {
   font-size: 11px;
   flex: none;
+}
+/* 目录行删除按钮：hover 该行才出现，红框位置即截图标注的位置 */
+.row-del {
+  display: none;
+  flex: none;
+  padding: 2px;
+  border-radius: 4px;
+  color: var(--el-color-danger);
+  cursor: pointer;
+  line-height: 1;
+}
+.tree-row:hover .row-del {
+  display: inline-flex;
+}
+.row-del:hover {
+  background: var(--el-color-danger-light-9, #fef0f0);
 }
 .type-tag {
   flex: none;

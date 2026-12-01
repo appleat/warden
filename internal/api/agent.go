@@ -142,6 +142,8 @@ func NewAgentRouter(d *Deps, token string) *gin.Engine {
 			api.GET("/redis/key", d.redisKeyDetail)
 			api.PUT("/redis/key", d.redisSetKey)
 			api.DELETE("/redis/key", d.redisDeleteKey)
+			api.POST("/redis/keys/batch/count", d.redisKeysBatchCount)
+			api.POST("/redis/keys/batch", d.redisKeysBatchDelete)
 			api.POST("/redis/key/ttl", d.redisExpireKey)
 			api.POST("/redis/command", d.redisCommand)
 

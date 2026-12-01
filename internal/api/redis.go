@@ -464,6 +464,81 @@ func (d *Deps) redisDeleteKey(c *gin.Context) {
 	httpx.OKMsg(c, "已删除", gin.H{"deleted": n})
 }
 
+type redisBatchReq struct {
+	Pattern string `json:"pattern"`
+}
+
+// redisBatchPattern 校验批量删除的范围表达式。空串或裸 "*" 等于清空整库，直接拒绝。
+func redisBatchPattern(c *gin.Context) (string, bool) {
+	var req redisBatchReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数解析失败")
+		return "", false
+	}
+	p := strings.TrimSpace(req.Pattern)
+	if p == "" || p == "*" {
+		httpx.BadRequest(c, "删除范围不能是整个库，请选择具体目录或键")
+		return "", false
+	}
+	return p, true
+}
+
+// redisKeysBatchCount 统计匹配的键数，给前端删除确认弹窗用。
+func (d *Deps) redisKeysBatchCount(c *gin.Context) {
+	cl, _, ok := d.redisClient(c)
+	if !ok {
+		return
+	}
+	pattern, ok := redisBatchPattern(c)
+	if !ok {
+		return
+	}
+	// 全量扫描比普通请求慢得多，单独放宽超时
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	defer cancel()
+	conn, err := cl.Open(ctx)
+	if err != nil {
+		httpx.Fail(c, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer conn.Close()
+
+	n, err := rediscli.CountKeysByPattern(ctx, conn, pattern)
+	if err != nil {
+		httpx.Fail(c, http.StatusBadGateway, err.Error())
+		return
+	}
+	httpx.OK(c, gin.H{"count": n, "pattern": pattern})
+}
+
+// redisKeysBatchDelete 按通配符批量删除键（模糊删除）。
+func (d *Deps) redisKeysBatchDelete(c *gin.Context) {
+	cl, _, ok := d.redisClient(c)
+	if !ok {
+		return
+	}
+	pattern, ok := redisBatchPattern(c)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	defer cancel()
+	conn, err := cl.Open(ctx)
+	if err != nil {
+		httpx.Fail(c, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer conn.Close()
+
+	n, err := rediscli.DeleteKeysByPattern(ctx, conn, pattern)
+	if err != nil {
+		httpx.Fail(c, http.StatusBadGateway, err.Error())
+		return
+	}
+	middleware.SetAuditDetail(c, fmt.Sprintf("批量删除 Redis 键 %s（已删 %d 个）", pattern, n))
+	httpx.OKMsg(c, "已删除", gin.H{"deleted": n, "pattern": pattern})
+}
+
 type redisTTLReq struct {
 	Key    string `json:"key"`
 	KeyRaw string `json:"key_raw"`
